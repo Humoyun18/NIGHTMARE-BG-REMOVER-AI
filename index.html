@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>NIGHTMARE BG — AI Background Remover</title>
+    <link rel="stylesheet" href="style.css">
+    <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web/dist/ort.min.js"></script>
+</head>
+<body>
+    <!-- Loading Overlay / Popup -->
+    <div id="loadingOverlay" class="loading-overlay">
+        <div class="loading-card">
+            <div class="loading-logo">NIGHTMARE <span>BG</span></div>
+            <div class="loading-spinner"></div>
+            <p id="loadingText" class="loading-text">Preparing AI engine...</p>
+            <div class="progress-track">
+                <div id="progressBar" class="progress-bar"></div>
+            </div>
+            <p id="loadingPercent" class="loading-percent">0%</p>
+            <p class="loading-hint">First load downloads ~42 MB model<br>Please wait, this runs fully in your browser</p>
+        </div>
+    </div>
+
+    <main class="container" id="mainApp">
+        <h1>NIGHTMARE <span>BG</span></h1>
+        <p class="subtitle">AI Background Remover</p>
+
+        <div class="upload-box" id="uploadBox">
+            <input type="file" id="fileInput" accept="image/*" hidden>
+            <div class="upload-icon">＋</div>
+            <h3>Upload your image</h3>
+            <p>PNG, JPG or WEBP — drag & drop supported</p>
+            <button type="button" id="selectBtn">Choose Image</button>
+        </div>
+
+        <div class="preview" id="preview" hidden>
+            <img id="originalImage" alt="Original image">
+            <canvas id="resultCanvas" hidden></canvas>
+        </div>
+
+        <p id="status">AI ENGINE READY ✓</p>
+
+        <div class="actions">
+            <button id="removeBtn" disabled>Remove Background</button>
+            <button id="downloadBtn" class="secondary" hidden>Download PNG</button>
+            <button id="resetBtn" class="secondary" hidden>New Image</button>
+        </div>
+
+        <p class="hint">Powered by BRIA RMBG 1.4 · Runs fully in your browser</p>
+    </main>
+
+    <script src="main.js"></script>
+</body>
+</html>
