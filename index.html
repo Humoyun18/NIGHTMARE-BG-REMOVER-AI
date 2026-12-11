@@ -8,7 +8,7 @@
     <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web/dist/ort.min.js"></script>
 </head>
 <body>
-    <!-- Loading Overlay / Popup -->
+    <!-- 1. Model Loading Overlay -->
     <div id="loadingOverlay" class="loading-overlay">
         <div class="loading-card">
             <div class="loading-logo">NIGHTMARE <span>BG</span></div>
@@ -19,6 +19,23 @@
             </div>
             <p id="loadingPercent" class="loading-percent">0%</p>
             <p class="loading-hint">First load downloads ~42 MB model<br>Please wait, this runs fully in your browser</p>
+        </div>
+    </div>
+
+    <!-- 2. Image Processing Popup Overlay -->
+    <div id="processingOverlay" class="loading-overlay hidden">
+        <div class="loading-card processing-card">
+            <div class="loading-logo">NIGHTMARE <span>BG</span></div>
+            <div class="loading-spinner"></div>
+            <p id="procStepText" class="loading-text">Rasm AI modelga tayyorlanmoqda...</p>
+            <div class="progress-track">
+                <div id="procProgressBar" class="progress-bar"></div>
+            </div>
+            <div class="proc-stats">
+                <span id="procPercent" class="loading-percent">0%</span>
+                <span id="procTimer" class="proc-timer">0.0s</span>
+            </div>
+            <p class="loading-hint">AI rasmni qanchada ishlab bo‘lishini kuzatyapsiz<br>Jarayon tugashi bilan oyna yopiladi</p>
         </div>
     </div>
 
@@ -39,7 +56,7 @@
             <canvas id="resultCanvas" hidden></canvas>
         </div>
 
-        <p id="status">AI ENGINE READY ✓</p>
+        <p id="status">AI ENGINE LOADING...</p>
 
         <div class="actions">
             <button id="removeBtn" disabled>Remove Background</button>
