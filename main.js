@@ -1,460 +1,372 @@
-"use strict";
-
-/* =====================================
-   NIGHTMARE BG v2.2
-   BRIA RMBG 1.4 — with loading popup
-===================================== */
-
-const $ = id => document.getElementById(id);
-
-const fileInput   = $("fileInput");
-const selectBtn   = $("selectBtn");
-const removeBtn   = $("removeBtn");
-const downloadBtn = $("downloadBtn");
-const resetBtn    = $("resetBtn");
-
-const statusText  = $("status");
-const preview     = $("preview");
-const originalImage = $("originalImage");
-const canvas      = $("resultCanvas");
-const uploadBox   = $("uploadBox");
-
-const overlay     = $("loadingOverlay");
-const loadingText = $("loadingText");
-const progressBar = $("progressBar");
-const loadingPercent = $("loadingPercent");
-
-const MODEL_PATH  = "./models/model_quantized.onnx";
-const SIZE        = 1024;
-const MAX_PIXELS  = 6000000;
-
-let session   = null;
-let currentFile = null;
-let imageURL  = null;
-let busy      = false;
+// =====================================
+// CONFIGURATION
+// =====================================
+// O'zingizning BRIA RMBG 1.4 ONNX model manzilingizni kiriting
+const MODEL_URL = 'https://huggingface.co/briaai/RMBG-1.4/resolve/main/onnx/model.onnx';
+const MODEL_SIZE = 1024; // RMBG-1.4 odatda 1024x1024 kirish oladi
 
 // =====================================
-// LOADING OVERLAY HELPERS
+// DOM ELEMENTS
 // =====================================
+const loadingOverlay = document.getElementById('loadingOverlay');
+const loadingText = document.getElementById('loadingText');
+const progressBar = document.getElementById('progressBar');
+const loadingPercent = document.getElementById('loadingPercent');
 
-function setLoadingProgress(percent, message) {
-    const p = Math.max(0, Math.min(100, Math.round(percent)));
-    progressBar.style.width = p + "%";
-    loadingPercent.textContent = p + "%";
-    if (message) loadingText.textContent = message;
+const processingOverlay = document.getElementById('processingOverlay');
+const procStepText = document.getElementById('procStepText');
+const procProgressBar = document.getElementById('procProgressBar');
+const procPercent = document.getElementById('procPercent');
+const procTimer = document.getElementById('procTimer');
+
+const uploadBox = document.getElementById('uploadBox');
+const fileInput = document.getElementById('fileInput');
+const selectBtn = document.getElementById('selectBtn');
+const preview = document.getElementById('preview');
+const originalImage = document.getElementById('originalImage');
+const resultCanvas = document.getElementById('resultCanvas');
+const statusEl = document.getElementById('status');
+
+const removeBtn = document.getElementById('removeBtn');
+const downloadBtn = document.getElementById('downloadBtn');
+const resetBtn = document.getElementById('resetBtn');
+
+let ortSession = null;
+let selectedFile = null;
+let procInterval = null;
+let timerInterval = null;
+
+// =====================================
+// MODEL LOADING WITH PROGRESS
+// =====================================
+function setModelProgress(percent, text) {
+    const clamped = Math.max(0, Math.min(100, Math.round(percent)));
+    progressBar.style.width = `${clamped}%`;
+    loadingPercent.textContent = `${clamped}%`;
+    if (text) loadingText.textContent = text;
 }
 
-function hideLoadingOverlay() {
-    overlay.classList.add("hidden");
+async function fetchModelWithProgress(url) {
+    const response = await fetch(url);
+    if (!response.ok) {
+        throw new Error(`Model yuklanmadi (HTTP ${response.status})`);
+    }
+
+    const contentLength = response.headers.get('content-length');
+    if (!contentLength || !response.body) {
+        const buffer = await response.arrayBuffer();
+        setModelProgress(85, 'Initializing ONNX session...');
+        return new Uint8Array(buffer);
+    }
+
+    const total = parseInt(contentLength, 10);
+    const reader = response.body.getReader();
+    const chunks = [];
+    let received = 0;
+
+    while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(value);
+        received += value.length;
+        const pct = (received / total) * 80; // 0% -> 80% yuklash uchun
+        setModelProgress(pct, `Downloading AI model... (${(received / 1048576).toFixed(1)} MB)`);
+    }
+
+    const combined = new Uint8Array(received);
+    let offset = 0;
+    for (const chunk of chunks) {
+        combined.set(chunk, offset);
+        offset += chunk.length;
+    }
+
+    return combined;
 }
 
-function showLoadingError(message) {
-    overlay.classList.add("error");
-    loadingText.textContent = message;
-    loadingPercent.textContent = "ERROR";
-    progressBar.style.width = "100%";
-}
-
-// =====================================
-// STATUS (main page)
-// =====================================
-
-function status(message) {
-    statusText.textContent = message;
-    console.log("[NIGHTMARE BG]", message);
-}
-
-// =====================================
-// MODEL LOADING (with real progress)
-// =====================================
-
-async function loadModel() {
+async function initModel() {
     try {
-        setLoadingProgress(2, "Preparing AI engine...");
+        setModelProgress(5, 'Checking ONNX Runtime...');
+        const modelBytes = await fetchModelWithProgress(MODEL_URL);
 
-        ort.env.wasm.wasmPaths =
-            "https://cdn.jsdelivr.net/npm/onnxruntime-web/dist/";
-        ort.env.wasm.numThreads = 1;
-
-        setLoadingProgress(5, "Downloading AI model (~42 MB)...");
-
-        const response = await fetch(MODEL_PATH);
-        if (!response.ok) {
-            throw new Error("Model HTTP " + response.status);
-        }
-
-        const contentLength = response.headers.get("Content-Length");
-        const total = contentLength ? parseInt(contentLength, 10) : 0;
-
-        // Stream download with progress
-        const reader = response.body.getReader();
-        const chunks = [];
-        let received = 0;
-
-        while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-
-            chunks.push(value);
-            received += value.length;
-
-            if (total > 0) {
-                // 5% → 85% range for download
-                const pct = 5 + (received / total) * 80;
-                const mb = (received / 1048576).toFixed(1);
-                const totalMb = (total / 1048576).toFixed(0);
-                setLoadingProgress(pct, `Downloading model... ${mb} / ${totalMb} MB`);
-            } else {
-                // unknown size — fake smooth progress up to 80%
-                const fake = Math.min(80, 5 + received / 600000);
-                setLoadingProgress(fake, `Downloading model... ${(received / 1048576).toFixed(1)} MB`);
-            }
-        }
-
-        // Combine chunks into ArrayBuffer
-        setLoadingProgress(88, "Assembling model...");
-        const model = new Uint8Array(received);
-        let offset = 0;
-        for (const chunk of chunks) {
-            model.set(chunk, offset);
-            offset += chunk.length;
-        }
-
-        setLoadingProgress(92, "Initializing neural network...");
-
-        session = await ort.InferenceSession.create(model.buffer, {
-            executionProviders: ["wasm"],
-            graphOptimizationLevel: "all"
+        setModelProgress(88, 'Compiling AI model in browser...');
+        ortSession = await ort.InferenceSession.create(modelBytes, {
+            executionProviders: ['wasm']
         });
 
-        console.log("INPUTS:", session.inputNames);
-        console.log("OUTPUTS:", session.outputNames);
-        window.__nightmareSession = session;
+        setModelProgress(100, 'AI Engine Ready!');
+        statusEl.textContent = 'AI ENGINE READY ✓';
+        statusEl.classList.remove('working');
 
-        setLoadingProgress(100, "AI Engine Ready!");
-        status("AI ENGINE READY ✓");
-        removeBtn.disabled = !currentFile;
-
-        // Short delay so user sees 100%
-        await new Promise(r => setTimeout(r, 450));
-        hideLoadingOverlay();
-
-    } catch (error) {
-        console.error(error);
-        showLoadingError("Failed to load model: " + error.message);
-        status("MODEL ERROR: " + error.message);
+        setTimeout(() => {
+            loadingOverlay.classList.add('hidden');
+        }, 350);
+    } catch (err) {
+        console.error(err);
+        loadingOverlay.classList.add('error');
+        setModelProgress(100, `Xatolik: ${err.message}`);
+        statusEl.textContent = 'AI ENGINE ERROR ✕';
     }
 }
 
 // =====================================
-// IMAGE PICKER + DRAG & DROP
+// IMAGE PROCESSING POPUP CONTROLS
 // =====================================
+function setProcessingProgress(percent, stepText) {
+    const clamped = Math.max(0, Math.min(100, percent));
+    procProgressBar.style.width = `${clamped}%`;
+    procPercent.textContent = `${Math.floor(clamped)}%`;
+    if (stepText) procStepText.textContent = stepText;
+}
 
-function loadImageFile(file) {
-    if (!file) return;
+function startProcessingPopup() {
+    let currentPercent = 0;
+    const startTime = performance.now();
 
-    if (!file.type.startsWith("image/")) {
-        status("Invalid image format!");
-        return;
-    }
+    clearInterval(procInterval);
+    clearInterval(timerInterval);
 
-    if (imageURL) URL.revokeObjectURL(imageURL);
+    setProcessingProgress(0, 'Rasm AI modelga tayyorlanmoqda...');
+    procTimer.textContent = '0.0s';
+    processingOverlay.classList.remove('hidden');
 
-    currentFile = file;
-    imageURL = URL.createObjectURL(file);
+    timerInterval = setInterval(() => {
+        const elapsed = ((performance.now() - startTime) / 1000).toFixed(1);
+        procTimer.textContent = `${elapsed}s`;
+    }, 100);
 
-    originalImage.onload = () => {
-        preview.hidden = false;
+    procInterval = setInterval(() => {
+        if (currentPercent < 25) {
+            currentPercent += 3.5;
+            setProcessingProgress(currentPercent, 'Rasm o‘lchamlari moslanmoqda...');
+        } else if (currentPercent < 70) {
+            currentPercent += 2.2;
+            setProcessingProgress(currentPercent, 'AI obyekt chegaralarini aniqlamoqda...');
+        } else if (currentPercent < 93) {
+            currentPercent += 0.6;
+            setProcessingProgress(currentPercent, 'Orqa fon ajratib olinmoqda...');
+        } else {
+            setProcessingProgress(93, 'Yakuniy maska chizilmoqda...');
+        }
+    }, 120);
+}
+
+function finishProcessingPopup() {
+    clearInterval(procInterval);
+    clearInterval(timerInterval);
+
+    setProcessingProgress(100, 'Tayyor! Orqa fon olindi ✓');
+
+    setTimeout(() => {
+        processingOverlay.classList.add('hidden');
+    }, 400);
+}
+
+function hideProcessingPopup() {
+    clearInterval(procInterval);
+    clearInterval(timerInterval);
+    processingOverlay.classList.add('hidden');
+}
+
+// =====================================
+// IMAGE UPLOAD & PREVIEW
+// =====================================
+function handleFile(file) {
+    if (!file || !file.type.startsWith('image/')) return;
+    selectedFile = file;
+
+    const reader = new FileReader();
+    reader.onload = (e) => {
+        originalImage.src = e.target.result;
         originalImage.hidden = false;
-        canvas.hidden = true;
-
-        downloadBtn.hidden = true;
-        if (resetBtn) resetBtn.hidden = false;
-
-        removeBtn.disabled = !session;
+        resultCanvas.hidden = true;
+        preview.hidden = false;
         uploadBox.hidden = true;
 
-        status("IMAGE READY — " + originalImage.naturalWidth + "×" + originalImage.naturalHeight);
+        downloadBtn.hidden = true;
+        resetBtn.hidden = false;
+        removeBtn.disabled = !ortSession;
+        statusEl.textContent = 'Rasm tanlandi. Fonni olib tashlashni bosing.';
+        statusEl.classList.remove('working');
     };
-
-    originalImage.onerror = () => {
-        status("Cannot load image!");
-    };
-
-    originalImage.src = imageURL;
+    reader.readAsDataURL(file);
 }
 
-selectBtn.addEventListener("click", (e) => {
+selectBtn.addEventListener('click', (e) => {
     e.stopPropagation();
-    if (!busy) fileInput.click();
+    fileInput.click();
 });
 
-uploadBox.addEventListener("click", () => {
-    if (!busy) fileInput.click();
+uploadBox.addEventListener('click', () => fileInput.click());
+
+fileInput.addEventListener('change', (e) => {
+    if (e.target.files && e.target.files[0]) {
+        handleFile(e.target.files[0]);
+    }
 });
 
-fileInput.addEventListener("change", () => {
-    loadImageFile(fileInput.files[0]);
+uploadBox.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    uploadBox.classList.add('dragover');
 });
 
-// Drag & drop
-["dragenter", "dragover"].forEach(ev => {
-    uploadBox.addEventListener(ev, e => {
-        e.preventDefault();
-        e.stopPropagation();
-        uploadBox.classList.add("dragover");
-    });
+uploadBox.addEventListener('dragleave', () => {
+    uploadBox.classList.remove('dragover');
 });
 
-["dragleave", "drop"].forEach(ev => {
-    uploadBox.addEventListener(ev, e => {
-        e.preventDefault();
-        e.stopPropagation();
-        uploadBox.classList.remove("dragover");
-    });
+uploadBox.addEventListener('drop', (e) => {
+    e.preventDefault();
+    uploadBox.classList.remove('dragover');
+    if (e.dataTransfer.files && e.dataTransfer.files[0]) {
+        handleFile(e.dataTransfer.files[0]);
+    }
 });
 
-uploadBox.addEventListener("drop", e => {
-    if (busy) return;
-    const file = e.dataTransfer.files[0];
-    loadImageFile(file);
-});
-
-// =====================================
-// PREPROCESSING  (mean=0.5, std=1.0)
-// =====================================
-
-function preprocessImage(image) {
-    const temp = document.createElement("canvas");
-    temp.width  = SIZE;
-    temp.height = SIZE;
-
-    const ctx = temp.getContext("2d", { willReadFrequently: true });
-    ctx.drawImage(image, 0, 0, SIZE, SIZE);
-
-    const pixels = ctx.getImageData(0, 0, SIZE, SIZE).data;
-    const plane  = SIZE * SIZE;
-    const data   = new Float32Array(plane * 3);
-
-    for (let i = 0; i < plane; i++) {
-        const p = i * 4;
-        data[i]             = pixels[p]     / 255 - 0.5;
-        data[plane + i]     = pixels[p + 1] / 255 - 0.5;
-        data[plane * 2 + i] = pixels[p + 2] / 255 - 0.5;
-    }
-
-    return new ort.Tensor("float32", data, [1, 3, SIZE, SIZE]);
-}
-
-// =====================================
-// BILINEAR MASK RESIZE
-// =====================================
-
-function resizeMask(source, srcW, srcH, dstW, dstH) {
-    const output = new Float32Array(dstW * dstH);
-    const scaleX = srcW / dstW;
-    const scaleY = srcH / dstH;
-
-    for (let y = 0; y < dstH; y++) {
-        const fy = (y + 0.5) * scaleY - 0.5;
-        const y0 = Math.max(0, Math.floor(fy));
-        const y1 = Math.min(srcH - 1, y0 + 1);
-        const wy = Math.max(0, fy - y0);
-
-        for (let x = 0; x < dstW; x++) {
-            const fx = (x + 0.5) * scaleX - 0.5;
-            const x0 = Math.max(0, Math.floor(fx));
-            const x1 = Math.min(srcW - 1, x0 + 1);
-            const wx = Math.max(0, fx - x0);
-
-            const a = source[y0 * srcW + x0];
-            const b = source[y0 * srcW + x1];
-            const c = source[y1 * srcW + x0];
-            const d = source[y1 * srcW + x1];
-
-            const top    = a * (1 - wx) + b * wx;
-            const bottom = c * (1 - wx) + d * wx;
-            output[y * dstW + x] = top * (1 - wy) + bottom * wy;
-        }
-    }
-    return output;
-}
-
-// =====================================
-// APPLY TRANSPARENT MASK
-// =====================================
-
-function applyMask(maskData, maskW, maskH, image) {
-    const width  = image.naturalWidth;
-    const height = image.naturalHeight;
-
-    const resized = resizeMask(maskData, maskW, maskH, width, height);
-
-    let min = Infinity;
-    let max = -Infinity;
-
-    for (let i = 0; i < resized.length; i++) {
-        const value = resized[i];
-        if (!Number.isFinite(value)) {
-            throw new Error("Invalid mask values!");
-        }
-        if (value < min) min = value;
-        if (value > max) max = value;
-    }
-
-    if (max - min < 1e-6) {
-        throw new Error("AI generated an empty mask!");
-    }
-
-    const outputCanvas = canvas;
-    outputCanvas.width  = width;
-    outputCanvas.height = height;
-
-    const ctx = outputCanvas.getContext("2d", { willReadFrequently: true });
-    ctx.drawImage(image, 0, 0, width, height);
-
-    const result  = ctx.getImageData(0, 0, width, height);
-    const pixels  = result.data;
-    const range   = max - min;
-
-    for (let i = 0; i < resized.length; i++) {
-        const normalized = (resized[i] - min) / range;
-        const alpha = Math.round(Math.max(0, Math.min(1, normalized)) * 255);
-        pixels[i * 4 + 3] = alpha;
-    }
-
-    ctx.putImageData(result, 0, 0);
-}
-
-// =====================================
-// AI PROCESSING
-// =====================================
-
-removeBtn.addEventListener("click", async () => {
-    if (busy) return;
-
-    if (!session) {
-        status("AI MODEL NOT READY!");
-        return;
-    }
-
-    if (!currentFile) {
-        status("SELECT AN IMAGE FIRST!");
-        return;
-    }
-
-    const pixels = originalImage.naturalWidth * originalImage.naturalHeight;
-    if (pixels > MAX_PIXELS) {
-        status("Image is too large (max ~6 MP). Choose a smaller image.");
-        return;
-    }
-
-    busy = true;
+resetBtn.addEventListener('click', () => {
+    selectedFile = null;
+    fileInput.value = '';
+    originalImage.src = '';
+    preview.hidden = true;
+    uploadBox.hidden = false;
     removeBtn.disabled = true;
-    selectBtn.disabled = true;
-    if (resetBtn) resetBtn.disabled = true;
+    downloadBtn.hidden = true;
+    resetBtn.hidden = true;
+    statusEl.textContent = 'AI ENGINE READY ✓';
+    statusEl.classList.remove('working');
+});
 
-    removeBtn.innerHTML = '<span class="spinner"></span> Processing...';
-    statusText.classList.add("working");
+// =====================================
+// BACKGROUND REMOVAL INFERENCE
+// =====================================
+function preprocessImage(img) {
+    const tempCanvas = document.createElement('canvas');
+    tempCanvas.width = MODEL_SIZE;
+    tempCanvas.height = MODEL_SIZE;
+    const ctx = tempCanvas.getContext('2d');
+    ctx.drawImage(img, 0, 0, MODEL_SIZE, MODEL_SIZE);
+
+    const { data } = ctx.getImageData(0, 0, MODEL_SIZE, MODEL_SIZE);
+    const numPixels = MODEL_SIZE * MODEL_SIZE;
+    const floatData = new Float32Array(3 * numPixels);
+
+    // Normalize to [-0.5, 0.5] (RMBG-1.4 standard)
+    for (let i = 0; i < numPixels; i++) {
+        const r = data[i * 4] / 255.0 - 0.5;
+        const g = data[i * 4 + 1] / 255.0 - 0.5;
+        const b = data[i * 4 + 2] / 255.0 - 0.5;
+
+        floatData[i] = r;
+        floatData[numPixels + i] = g;
+        floatData[2 * numPixels + i] = b;
+    }
+
+    return new ort.Tensor('float32', floatData, [1, 3, MODEL_SIZE, MODEL_SIZE]);
+}
+
+function applyMaskToCanvas(img, maskTensor) {
+    const origW = img.naturalWidth;
+    const origH = img.naturalHeight;
+
+    // 1. Maska tensoridan maska canvas yasash
+    const maskData = maskTensor.data;
+    let minVal = Infinity;
+    let maxVal = -Infinity;
+    for (let i = 0; i < maskData.length; i++) {
+        if (maskData[i] < minVal) minVal = maskData[i];
+        if (maskData[i] > maxVal) maxVal = maskData[i];
+    }
+
+    const maskCanvas = document.createElement('canvas');
+    maskCanvas.width = MODEL_SIZE;
+    maskCanvas.height = MODEL_SIZE;
+    const maskCtx = maskCanvas.getContext('2d');
+    const maskImgData = maskCtx.createImageData(MODEL_SIZE, MODEL_SIZE);
+
+    const range = maxVal - minVal || 1;
+    for (let i = 0; i < MODEL_SIZE * MODEL_SIZE; i++) {
+        const norm = (maskData[i] - minVal) / range;
+        const alpha = Math.max(0, Math.min(255, Math.round(norm * 255)));
+        maskImgData.data[i * 4] = 255;
+        maskImgData.data[i * 4 + 1] = 255;
+        maskImgData.data[i * 4 + 2] = 255;
+        maskImgData.data[i * 4 + 3] = alpha;
+    }
+    maskCtx.putImageData(maskImgData, 0, 0);
+
+    // 2. Asl o'lchamga moslashtirilgan maska
+    const resizedMaskCanvas = document.createElement('canvas');
+    resizedMaskCanvas.width = origW;
+    resizedMaskCanvas.height = origH;
+    const resizedMaskCtx = resizedMaskCanvas.getContext('2d');
+    resizedMaskCtx.drawImage(maskCanvas, 0, 0, origW, origH);
+    const resizedMaskAlpha = resizedMaskCtx.getImageData(0, 0, origW, origH).data;
+
+    // 3. Yakuniy natija canvasga rasm + alpha kanalni yozish
+    resultCanvas.width = origW;
+    resultCanvas.height = origH;
+    const outCtx = resultCanvas.getContext('2d');
+    outCtx.drawImage(img, 0, 0, origW, origH);
+
+    const outImgData = outCtx.getImageData(0, 0, origW, origH);
+    for (let i = 0; i < origW * origH; i++) {
+        outImgData.data[i * 4 + 3] = resizedMaskAlpha[i * 4 + 3];
+    }
+    outCtx.putImageData(outImgData, 0, 0);
+}
+
+removeBtn.addEventListener('click', async () => {
+    if (!ortSession || !originalImage.src) return;
+
+    removeBtn.disabled = true;
+    resetBtn.disabled = true;
+    statusEl.textContent = 'AI rasmni qayta ishlamoqda...';
+    statusEl.classList.add('working');
+
+    startProcessingPopup();
+
+    // Pop-up oynani ekranga to'liq chizib olish uchun qisqa pauza
+    await new Promise((resolve) => setTimeout(resolve, 60));
 
     try {
-        status("Preparing image...");
-        await new Promise(r => requestAnimationFrame(r));
+        const inputTensor = preprocessImage(originalImage);
+        const feeds = {};
+        const inputName = ortSession.inputNames[0];
+        feeds[inputName] = inputTensor;
 
-        const input = preprocessImage(originalImage);
+        const results = await ortSession.run(feeds);
+        const outputName = ortSession.outputNames[0];
+        const outputTensor = results[outputName];
 
-        status("AI ANALYZING IMAGE...");
-        const results = await session.run({
-            [session.inputNames[0]]: input
-        });
-
-        const output = results[session.outputNames[0]];
-        if (!output) throw new Error("AI output missing!");
-
-        console.log("OUTPUT SHAPE:", output.dims);
-
-        const dims = output.dims;
-        if (dims.length !== 4 || dims[0] !== 1 || dims[1] !== 1) {
-            throw new Error("Unexpected output shape: " + dims);
-        }
-
-        const maskH = dims[2];
-        const maskW = dims[3];
-        if (!maskW || !maskH) throw new Error("Invalid mask dimensions!");
-
-        status("REMOVING BACKGROUND...");
-        await new Promise(r => requestAnimationFrame(r));
-
-        applyMask(output.data, maskW, maskH, originalImage);
+        applyMaskToCanvas(originalImage, outputTensor);
 
         originalImage.hidden = true;
-        canvas.hidden = false;
+        resultCanvas.hidden = false;
         downloadBtn.hidden = false;
 
-        status("BACKGROUND REMOVED! ✓");
+        statusEl.textContent = 'Orqa fon muvaffaqiyatli olib tashlandi ✓';
+        statusEl.classList.remove('working');
 
-    } catch (error) {
-        console.error("PROCESSING ERROR:", error);
-        status("ERROR: " + error.message);
+        finishProcessingPopup();
+    } catch (err) {
+        console.error(err);
+        hideProcessingPopup();
+        statusEl.textContent = `Xatolik yuz berdi: ${err.message}`;
+        statusEl.classList.remove('working');
+        removeBtn.disabled = false;
     } finally {
-        busy = false;
-        removeBtn.disabled = !session;
-        selectBtn.disabled = false;
-        if (resetBtn) resetBtn.disabled = false;
-        removeBtn.innerHTML = "Remove Background";
-        statusText.classList.remove("working");
+        resetBtn.disabled = false;
     }
 });
 
 // =====================================
-// DOWNLOAD PNG
+// DOWNLOAD RESULT PNG
 // =====================================
-
-downloadBtn.addEventListener("click", () => {
-    if (!canvas.width) return;
-
-    canvas.toBlob(blob => {
-        if (!blob) {
-            status("PNG EXPORT FAILED!");
-            return;
-        }
-        const url = URL.createObjectURL(blob);
-        const link = document.createElement("a");
-        link.href = url;
-        link.download = "nightmare-bg.png";
-        link.click();
-        setTimeout(() => URL.revokeObjectURL(url), 2000);
-        status("Downloaded!");
-    }, "image/png");
+downloadBtn.addEventListener('click', () => {
+    const link = document.createElement('a');
+    const baseName = selectedFile ? selectedFile.name.replace(/\.[^/.]+$/, '') : 'image';
+    link.download = `${baseName}-no-bg.png`;
+    link.href = resultCanvas.toDataURL('image/png');
+    link.click();
 });
 
-// =====================================
-// RESET
-// =====================================
-
-if (resetBtn) {
-    resetBtn.addEventListener("click", () => {
-        if (busy) return;
-        if (imageURL) URL.revokeObjectURL(imageURL);
-        imageURL = null;
-        currentFile = null;
-        fileInput.value = "";
-
-        originalImage.src = "";
-        originalImage.hidden = true;
-        canvas.hidden = true;
-        preview.hidden = true;
-        downloadBtn.hidden = true;
-        resetBtn.hidden = true;
-        uploadBox.hidden = false;
-        removeBtn.disabled = true;
-
-        status(session ? "AI ENGINE READY ✓" : "Initializing...");
-    });
-}
-
-// =====================================
-// START — immediately begin model load
-// =====================================
-
-loadModel();
+// Start loading model on page load
+initModel();
